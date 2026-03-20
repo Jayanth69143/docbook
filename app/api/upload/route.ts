@@ -1,36 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { writeFile, readFile, unlink } from 'fs/promises';
+import { writeFile, unlink } from 'fs/promises';
 import path from 'path';
+import { createClient } from '@supabase/supabase-js';
 
 const UPLOAD_DIR = path.join(process.cwd(), 'public', 'uploads');
-const METADATA_FILE = path.join(process.cwd(), 'data.json');
+
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!supabaseUrl || !supabaseServiceRoleKey) {
+  throw new Error('Supabase environment variables are not set');
+}
+
+const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, {
+  auth: { persistSession: false },
+});
 
 interface UploadItem {
   id: string;
   filename: string;
   description: string;
   type: string;
-  uploadedAt: string;
-}
-
-async function readMetadata(): Promise<UploadItem[]> {
-  try {
-    const data = await readFile(METADATA_FILE, 'utf-8');
-    return JSON.parse(data);
-  } catch {
-    return [];
-  }
-}
-
-async function writeMetadata(metadata: UploadItem[]) {
-  await writeFile(METADATA_FILE, JSON.stringify(metadata, null, 2));
+  uploaded_at: string;
 }
 
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
     const file = formData.get('file') as File;
-    const description = formData.get('description') as string;
+    const description = (formData.get('description') as string) || '';
 
     if (!file) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 });
@@ -39,33 +37,21 @@ export async function POST(request: NextRequest) {
     const filename = `${Date.now()}-${file.name}`;
     const filepath = path.join(UPLOAD_DIR, filename);
 
-    // Save file
     const bytes = await file.arrayBuffer();
     await writeFile(filepath, Buffer.from(bytes));
 
-    // Read existing metadata
-    let metadata: UploadItem[] = [];
-    try {
-      const data = await readFile(METADATA_FILE, 'utf-8');
-      metadata = JSON.parse(data);
-    } catch {
-      // File doesn't exist, start with empty array
+    const { data, error } = await supabase
+      .from<UploadItem>('uploads')
+      .insert([{ filename, description, type: file.type, uploaded_at: new Date().toISOString() }])
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Supabase insert error:', error);
+      return NextResponse.json({ error: 'Metadata insert failed' }, { status: 500 });
     }
 
-    // Add new item
-    const newItem: UploadItem = {
-      id: Date.now().toString(),
-      filename,
-      description: description || '',
-      type: file.type,
-      uploadedAt: new Date().toISOString(),
-    };
-    metadata.push(newItem);
-
-    // Save metadata
-    await writeMetadata(metadata);
-
-    return NextResponse.json({ success: true, item: newItem });
+    return NextResponse.json({ success: true, item: data });
   } catch (error) {
     console.error('Upload error:', error);
     return NextResponse.json({ error: 'Upload failed' }, { status: 500 });
@@ -73,8 +59,17 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET() {
-  const metadata = await readMetadata();
-  return NextResponse.json(metadata);
+  const { data, error } = await supabase
+    .from<UploadItem>('uploads')
+    .select('*')
+    .order('uploaded_at', { ascending: false });
+
+  if (error) {
+    console.error('Supabase select error:', error);
+    return NextResponse.json({ error: 'Failed to fetch uploads' }, { status: 500 });
+  }
+
+  return NextResponse.json(data);
 }
 
 export async function DELETE(request: NextRequest) {
@@ -83,20 +78,27 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: 'Missing id' }, { status: 400 });
   }
 
-  const metadata = await readMetadata();
-  const itemIndex = metadata.findIndex((item) => item.id === id);
+  const { data: found, error: fetchError } = await supabase
+    .from<UploadItem>('uploads')
+    .select('filename')
+    .eq('id', id)
+    .single();
 
-  if (itemIndex === -1) {
+  if (fetchError || !found) {
     return NextResponse.json({ error: 'File not found' }, { status: 404 });
   }
 
-  const [removed] = metadata.splice(itemIndex, 1);
-  await writeMetadata(metadata);
+  const { error: deleteError } = await supabase.from('uploads').delete().eq('id', id);
+
+  if (deleteError) {
+    console.error('Supabase delete error:', deleteError);
+    return NextResponse.json({ error: 'Delete failed' }, { status: 500 });
+  }
 
   try {
-    await unlink(path.join(UPLOAD_DIR, removed.filename));
+    await unlink(path.join(UPLOAD_DIR, found.filename));
   } catch {
-    // ignore missing file
+    // ignore if file missing locally
   }
 
   return NextResponse.json({ success: true });
@@ -112,18 +114,22 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
     }
 
-    const metadata = await readMetadata();
-    const index = metadata.findIndex((item) => item.id === id);
-    if (index === -1) {
-      return NextResponse.json({ error: 'File not found' }, { status: 404 });
+    const { data, error } = await supabase
+      .from<UploadItem>('uploads')
+      .update({ description })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Supabase update error:', error);
+      return NextResponse.json({ error: 'Update failed' }, { status: 500 });
     }
 
-    metadata[index].description = description;
-    await writeMetadata(metadata);
-
-    return NextResponse.json({ success: true, item: metadata[index] });
+    return NextResponse.json({ success: true, item: data });
   } catch (error) {
     console.error('Update error:', error);
     return NextResponse.json({ error: 'Update failed' }, { status: 500 });
   }
 }
+

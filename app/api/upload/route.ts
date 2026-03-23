@@ -5,11 +5,14 @@ import { createClient } from '@supabase/supabase-js';
 
 const UPLOAD_DIR = path.join(process.cwd(), 'public', 'uploads');
 
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseServiceRoleKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_SECRET_KEY ||
+  process.env.POSTGRES_PRISMA_URL;
 
 if (!supabaseUrl || !supabaseServiceRoleKey) {
-  throw new Error('Supabase environment variables are not set');
+  throw new Error('Supabase environment variables are not set: SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY');
 }
 
 const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, {
@@ -41,7 +44,7 @@ export async function POST(request: NextRequest) {
     await writeFile(filepath, Buffer.from(bytes));
 
     const { data, error } = await supabase
-      .from<UploadItem>('uploads')
+      .from('uploads')
       .insert([{ filename, description, type: file.type, uploaded_at: new Date().toISOString() }])
       .select()
       .single();
@@ -59,49 +62,59 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET() {
-  const { data, error } = await supabase
-    .from<UploadItem>('uploads')
-    .select('*')
-    .order('uploaded_at', { ascending: false });
+  try {
+    const { data, error } = await supabase
+      .from('uploads')
+      .select('*')
+      .order('uploaded_at', { ascending: false });
 
-  if (error) {
-    console.error('Supabase select error:', error);
-    return NextResponse.json({ error: 'Failed to fetch uploads' }, { status: 500 });
+    if (error) {
+      console.error('Supabase select error:', error);
+      return NextResponse.json({ error: error.message || 'Failed to fetch uploads' }, { status: 500 });
+    }
+
+    return NextResponse.json(data);
+  } catch (error) {
+    console.error('GET upload error:', error);
+    return NextResponse.json({ error: 'Unexpected error fetching uploads' }, { status: 500 });
   }
-
-  return NextResponse.json(data);
 }
 
 export async function DELETE(request: NextRequest) {
-  const id = request.nextUrl.searchParams.get('id');
-  if (!id) {
-    return NextResponse.json({ error: 'Missing id' }, { status: 400 });
-  }
-
-  const { data: found, error: fetchError } = await supabase
-    .from<UploadItem>('uploads')
-    .select('filename')
-    .eq('id', id)
-    .single();
-
-  if (fetchError || !found) {
-    return NextResponse.json({ error: 'File not found' }, { status: 404 });
-  }
-
-  const { error: deleteError } = await supabase.from('uploads').delete().eq('id', id);
-
-  if (deleteError) {
-    console.error('Supabase delete error:', deleteError);
-    return NextResponse.json({ error: 'Delete failed' }, { status: 500 });
-  }
-
   try {
-    await unlink(path.join(UPLOAD_DIR, found.filename));
-  } catch {
-    // ignore if file missing locally
-  }
+    const id = request.nextUrl.searchParams.get('id');
+    if (!id) {
+      return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+    }
 
-  return NextResponse.json({ success: true });
+    const { data: found, error: fetchError } = await supabase
+      .from('uploads')
+      .select('filename')
+      .eq('id', id)
+      .single();
+
+    if (fetchError || !found) {
+      return NextResponse.json({ error: 'File not found' }, { status: 404 });
+    }
+
+    const { error: deleteError } = await supabase.from('uploads').delete().eq('id', id);
+
+    if (deleteError) {
+      console.error('Supabase delete error:', deleteError);
+      return NextResponse.json({ error: 'Delete failed' }, { status: 500 });
+    }
+
+    try {
+      await unlink(path.join(UPLOAD_DIR, found.filename));
+    } catch {
+      // ignore if file missing locally
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error('DELETE upload error:', error);
+    return NextResponse.json({ error: 'Unexpected delete error' }, { status: 500 });
+  }
 }
 
 export async function PATCH(request: NextRequest) {
@@ -115,7 +128,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     const { data, error } = await supabase
-      .from<UploadItem>('uploads')
+      .from('uploads')
       .update({ description })
       .eq('id', id)
       .select()

@@ -17,9 +17,19 @@ export default function Home() {
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
 
   async function fetchUploads() {
-    const res = await fetch('/api/upload');
-    const data = await res.json();
-    setUploads(data);
+    try {
+      const res = await fetch('/api/upload');
+      if (!res.ok) {
+        console.error('Failed to fetch uploads:', res.status);
+        setUploads([]);
+        return;
+      }
+      const data = await res.json();
+      setUploads(Array.isArray(data) ? data : []);
+    } catch (error) {
+      console.error('Error fetching uploads:', error);
+      setUploads([]);
+    }
   }
 
   useEffect(() => {
